@@ -1,0 +1,173 @@
+# =============================================================================
+#  Camp solver - configuration
+#
+#  EXCEL MODE   python teamer_scheduler.py         uses every section of this file.
+#  DATABASE MODE python worker.py                  uses [solver], [preferences] and [worker]
+#               from here; the hard/soft rules come from the database tables
+#               org_rule_defaults and camp_rule_settings (this file's rule sections are
+#               only the fallback for rules the database does not list).
+#
+#  Anything here can be overridden in Excel mode on the command line, e.g.
+#      python teamer_scheduler.py --set soft_rules.workload_balance.weight=15
+# =============================================================================
+
+[input]
+schedule_file = "examples/Schedule_test.xlsx"
+teamers_file  = "examples/Teamer_test.xlsx"
+output_file   = "output/schedule.xlsx"
+
+# schedule_sheet = "Sheet1"      # optional; default = first sheet
+# teamers_sheet  = "Sheet1"      # optional; default = first sheet
+
+# A block written with only a start time ("19:15 Evening Activity") gets this length.
+default_block_minutes = 90
+
+# Rows with exactly one of these words start a new day. Add your language if needed.
+day_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+default_day_name = "Day 1"       # used when the file has no day headings
+
+
+# Column headings in the teamer file. Every OTHER column is read as a survey rating.
+[teamer_columns]
+first_name     = "First name"
+surname        = "Surname"
+qualifications = "Qualifications"      # comma-separated, e.g. "ELC, LG"
+
+
+# =============================================================================
+#  Preferences (survey ratings)
+# =============================================================================
+[preferences]
+max_rating    = 5        # best rating on your survey scale (0 = cannot / will not do it)
+neutral_rating = 3       # used for activities that have no survey column
+
+# Which survey column rates which schedule activity.
+# Activities whose name EXACTLY matches a survey column are matched automatically
+# (Canoe Kayak, Lake, Survival, Creative, Gaga ball ...). List the others here.
+# Use "" to say "no survey column - treat as neutral on purpose" (silences the note).
+[preferences.activity_to_survey_column]
+"Archery + Archery Tag" = "Archery"
+"Football"              = "Big field sports"
+"Ultimate Frisbee"      = "Big field sports"
+"Capture the Flag"      = "Big field sports"
+
+
+# =============================================================================
+#  Solver
+# =============================================================================
+[solver]
+time_limit_seconds = 30  # stop searching after this long and keep the best schedule found
+                         # (use 60-120 for a full week; the best schedule is usually found within seconds)
+mip_gap            = 0.01  # stop early once provably within 1 % of the best possible score
+
+
+# =============================================================================
+#  HARD RULES - a schedule that breaks one of these is never produced.
+#  Set enabled = false to switch a rule off. (Staffing every activity with the
+#  exact number of teamers, and never double-booking someone, are always on.)
+#  If no schedule can satisfy all enabled rules, the program tells you which
+#  rule(s) to relax.
+# =============================================================================
+[hard_rules.qualifications]
+enabled = true
+mode = "all"             # "all" = every teamer on the activity needs the qualification
+                         # "at_least_one" = one qualified teamer per activity is enough
+                         # Requirement cell syntax:  "LG"  |  "LG, ELC" (both)  |  "ELC/GLC" (either)
+
+[hard_rules.zero_rating_excluded]
+enabled = true           # rating 0 = never give this activity to that person
+
+[hard_rules.max_continuous_work]
+enabled = true
+max_minutes = 210        # longest stretch of work without a break (3.5 h)
+gap_minutes = 30         # a gap shorter than this does NOT count as a break
+
+[hard_rules.max_daily_minutes]
+enabled = true
+max_minutes = 360        # per teamer per day (6 h)
+
+[hard_rules.min_daily_minutes]
+enabled = false
+min_minutes = 60         # everybody gets at least this much per day
+
+[hard_rules.no_repeat_same_day]
+enabled = false          # (a softer version exists below: soft_rules.variety_same_day)
+max_times = 1
+
+
+# ---- Night-offs / time off (Excel mode) -----------------------------------------
+# In database mode these come from the camp_time_off table. 'day' can be left out when the
+# schedule has a single day. The teamer is kept off every block overlapping from..to.
+#
+# [[time_off]]
+# teamer = "Anna Bart"
+# day = "Monday"
+# from = "13:00"
+# to = "17:00"
+
+# ---- Individual overrides ---------------------------------------------------
+# Add as many as you like. Fields day / block / activity are optional filters
+# (case-insensitive, 'block' and 'activity' match part of the name).
+# A [[forbid]] entry keeps the teamer off every matching activity;
+# a [[force]] entry guarantees at least one matching activity.
+#
+# [[forbid]]
+# teamer = "Anna Bart"
+# block = "Morning Sports"
+#
+# [[force]]
+# teamer = "Issac Jackson"
+# day = "Monday"
+# activity = "High Ropes"
+
+
+# =============================================================================
+#  SOFT RULES - things the solver tries to achieve; the weight says how much it
+#  cares. Bigger weight = more important. weight = 0 or enabled = false = ignored.
+#  After each run the program prints every rule's achieved value and penalty, so
+#  you can see which one is "costing" the most and adjust the weights.
+# =============================================================================
+
+# Give people activities they rated highly. Penalty per assignment =
+# weight x (max_rating - rating) x hours.
+[soft_rules.dislike]
+enabled = true
+weight = 1.0
+
+# Extra penalty (per hour) when somebody gets an activity rated <= threshold.
+# This is the main "don't make people do what they hate" lever.
+[soft_rules.strong_dislike]
+enabled = true
+weight = 3.0
+threshold = 1
+
+# Stop one person collecting most of the unwanted activities: penalises the
+# teamer with the highest total dislike.
+[soft_rules.dislike_fairness]
+enabled = true
+weight = 0.5
+
+# Even workload: penalty per hour of difference between the busiest and the
+# least busy teamer (over the whole schedule).
+[soft_rules.workload_balance]
+enabled = true
+weight = 7.0
+
+# Penalty each time someone does the same activity twice on one day.
+[soft_rules.variety_same_day]
+enabled = true
+weight = 1.5
+
+# Penalty each extra day someone repeats the same activity (multi-day schedules).
+[soft_rules.variety_across_days]
+enabled = true
+weight = 1.0
+
+
+# =============================================================================
+#  Worker (database mode only)
+# =============================================================================
+[worker]
+include_directors   = false   # false = only camp_role 'teamer' is given activities
+poll_interval_seconds = 5     # how often --loop checks for queued runs
+stale_run_minutes   = 30      # a run still 'running' after this long is marked failed
