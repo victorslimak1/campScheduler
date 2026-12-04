@@ -20,6 +20,11 @@ import worker
 # ---- login -------------------------------------------------------------------------
 def sign_in(supabase_url, anon_key, email, password, post=requests.post):
     """Check email + password with Supabase Auth. Returns the Supabase user id."""
+    return sign_in_full(supabase_url, anon_key, email, password, post)["user_id"]
+
+
+def sign_in_full(supabase_url, anon_key, email, password, post=requests.post):
+    """Like sign_in, but returns {user_id, access_token, refresh_token}."""
     if not supabase_url or not anon_key:
         raise InputError("The app is missing SUPABASE_URL or SUPABASE_ANON_KEY.")
     try:
@@ -36,7 +41,15 @@ def sign_in(supabase_url, anon_key, email, password, post=requests.post):
     if r.status_code != 200:
         msg = body.get("error_description") or body.get("msg") or body.get("message") or "Login failed."
         raise InputError(msg)
-    return body["user"]["id"]
+    return {"user_id": body["user"]["id"], "access_token": body.get("access_token"),
+            "refresh_token": body.get("refresh_token")}
+
+
+def get_person(db, auth_user_id):
+    """The people row of a logged-in user (any active person), or None if the login is not linked to one."""
+    rows = db.fetch("select id, first_name, surname, org_role from public.people "
+                    "where auth_user_id = %s and active", (auth_user_id,))
+    return rows[0] if rows else None
 
 
 def get_staff_person(db, auth_user_id):
@@ -200,6 +213,16 @@ def generate(db, cfg, camp, person_id, log=lambda *a: None):
         raise
     worker.drain(db, cfg, log)
     return latest_run(db, camp["id"])
+
+
+def publish_camp(db, camp):
+    """Make the camp visible to the teamers on its roster."""
+    require_draft(camp)
+    n = db.fetch("select count(*) as n from public.assignments where camp_id = %s", (camp["id"],))[0]["n"]
+    if not n:
+        raise InputError("Generate the assignments first. There is nothing to publish yet.")
+    db.execute("update public.camps set status = 'published' where id = %s and status = 'draft'", (camp["id"],))
+    return n
 
 
 def schedule_table(db, camp_id):

@@ -66,6 +66,34 @@ real teamer data goes in.
 5. **3 Generate**: **Generate assignments**. You see the result, the score breakdown, the schedule table, and can
    prepare and download the Excel workbook. If no schedule is possible you get the reason.
 
+## Teamer logins (testing)
+
+Teamers use the same web address and the same login page. After signing in, a teamer sees two tabs: **Schedule** (their own
+plan and the whole-camp schedule, for every published camp they are on) and **Survey** (editable at any time; every save is
+written straight to the database).
+
+To try it with one of the test teamers:
+
+1. Supabase -> **Authentication** -> **Users** -> **Add user** (email + password, confirmed). Copy the **UID**.
+2. In the SQL editor link that login to an existing test teamer (here Anna Bart):
+   ```sql
+   update public.people set auth_user_id = 'PASTE-THE-UID' where external_id = 'import:anna-bart';
+   ```
+3. As OM, open the camp the teamer is on and use **Publish to teamers** on the Generate tab. Teamers never see draft camps.
+   (SQL alternative: `update public.camps set status = 'published' where id = 'CAMP-ID';`. To undo a publish while testing:
+   `update public.camps set status = 'draft' where id = 'CAMP-ID';`)
+4. Open the app in a private/incognito window and sign in as the teamer.
+5. After saving the survey you can check it in the SQL editor:
+   ```sql
+   select s.name, r.rating, r.updated_at
+   from public.ratings r join public.survey_items s on s.id = r.survey_item_id
+   join public.people p on p.id = r.person_id
+   where p.external_id = 'import:anna-bart' order by s.name;
+   ```
+
+A teamer only receives their own survey answers and published camps they are on: the app reads this data with the teamer's own
+login, so the database's access rules (row-level security) decide, not the app code.
+
 ## Troubleshooting
 
 * *"DATABASE_URL is missing"*: the secret is missing, misspelled, or not valid TOML (values need quotation marks).
@@ -74,3 +102,5 @@ real teamer data goes in.
 * *Build or start error*: use **Manage app** -> logs on Streamlit Community Cloud; a missing package is fixed by adding it to requirements.txt.
 * *First page load is slow*: apps that nobody has used for a while go to sleep and wake when someone visits.
 * *A teamer is not in the list*: they are in another camp on overlapping dates.
+* *A teamer signs in but sees "not in a published camp yet"*: the camp is still a draft, or the teamer is not on its roster.
+* *Teamer sees an error about a missing table or permission*: send me the exact text; it usually means a grant or policy in the database differs from the schema file.
