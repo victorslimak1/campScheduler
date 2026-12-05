@@ -200,7 +200,8 @@ def edit_people(db, person, camp, state, block, acts):
                                             format_func=lab, key=f"pick_{a['id']}", label_visibility="collapsed")
         go = st.form_submit_button("Save people for this block", type="primary")
     st.caption("Moves are always allowed. Rule problems (double-bookings, missing qualifications, ...) "
-               "show as warnings at the top of this tab.")
+               "show as warnings at the top of this tab. People you assign here are kept (🔒) when you "
+               "generate: the solver only fills the remaining spots.")
     if go:
         try:
             added, removed = D.set_block_assignments(db, person, camp["id"], picks)
@@ -357,6 +358,8 @@ def tab_generate(db, cfg, camp, person):
     for p in problems:
         st.warning(p)
     limit = cfg.get("solver", {}).get("time_limit_seconds", 30)
+    st.caption("Assignments you made by hand (🔒) are kept; the solver fills the remaining spots "
+               "and replaces only what an earlier run generated.")
     if st.button("Generate assignments", type="primary", disabled=bool(problems)):
         with st.spinner(f"Solving… this takes up to {limit} seconds."):
             try:

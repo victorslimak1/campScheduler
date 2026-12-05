@@ -42,7 +42,7 @@ update public.schedule_runs
 
 DELETE_SQL = """
 delete from public.assignments
- where camp_id = %s and not locked and person_id = any(%s)"""
+ where camp_id = %s and source = 'solver' and not locked and person_id = any(%s)"""
 
 INSERT_SQL = """
 insert into public.assignments (camp_id, camp_activity_id, person_id, source, locked, run_id)
@@ -55,7 +55,7 @@ class RunError(Exception):
 
 
 def write_assignments(db, P, assign, camp_id, run_id):
-    """Replace the solver-made (unlocked) assignments of the solved teamers; keep locked ones."""
+    """Replace the solver-made assignments of the solved teamers. Locked and hand-made ones are kept."""
     solved = [t.ref for t in P.teamers]
     rows = [(camp_id, P.jobs[j].ref, P.teamers[t].ref, run_id)
             for j, ts in assign.items() for t in ts if (t, j) not in P.fixed]

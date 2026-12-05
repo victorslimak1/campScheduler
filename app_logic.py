@@ -236,7 +236,9 @@ def schedule_table(db, camp_id):
     return db.fetch(
         """select b.day, to_char(b.start_time, 'HH24:MI') || '-' || to_char(b.end_time, 'HH24:MI') as times,
                   b.name as block, act.name as activity, act.teamers_needed as needed,
-                  coalesce(string_agg(p.first_name || ' ' || p.surname, ', ' order by p.surname), '') as teamers
+                  coalesce(string_agg(p.first_name || ' ' || p.surname
+                         || case when a.locked or a.source = 'manual' then ' 🔒' else '' end,
+                         ', ' order by p.surname), '') as teamers
            from public.camp_blocks b
            left join public.camp_activities act on act.block_id = b.id
            left join public.assignments a on a.camp_activity_id = act.id

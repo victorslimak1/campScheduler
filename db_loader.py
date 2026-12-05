@@ -40,7 +40,9 @@ SQL = {
     "time_off": "select person_id, day, from_time, to_time, kind from public.camp_time_off where camp_id = %s",
     "unavailability": """select person_id, during from public.person_unavailability
                          where person_id = any(%s) and during && daterange(%s, %s, '[]')""",
-    "locked": "select camp_activity_id, person_id from public.assignments where camp_id = %s and locked",
+    # pre-assignments: locked ones, and everything a person assigned by hand
+    "locked": "select camp_activity_id, person_id from public.assignments "
+              "where camp_id = %s and (locked or source = 'manual')",
     "assignments": "select camp_activity_id, person_id from public.assignments where camp_id = %s",
     "pins": """select person_id, camp_activity_id, block_id, activity_type_id
                from public.camp_pins where camp_id = %s""",

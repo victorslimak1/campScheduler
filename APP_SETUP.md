@@ -105,7 +105,9 @@ the solver on their draft camp and publish it. (New installs get this from the s
 * **Edit schedule**: moves people between activities, changes activities (name, number of teamers, required qualification,
   delete or add) and time blocks (name, times, add, delete), before or after generating. Moves are never blocked; rule problems
   (double-booking, missing qualification, too few/many teamers, work limits, night-offs) show as warnings;
-* **Generate** assignments and **publish** the camp (an OM can also do both);
+* **Generate** assignments and **publish** the camp (an OM can also do both). **People you assign by hand are kept**
+  (shown with 🔒): generating only fills the remaining spots and replaces what an earlier run generated. To let the solver decide
+  an activity again, remove the person in *Who does what*;
 * **Export**: one Excel file with the global schedule, a grid per day and one sheet for every teamer.
 
 **What only OMs and admins can do:** create camps, upload (replace) the schedule file, change the roster, archive.
