@@ -20,7 +20,8 @@ from db_loader import SQL, fetch_camp_rows, fetch_rules, merge_rule_settings, pr
 from teamer_scheduler import InputError, summarise, tomllib, verify, write_workbook
 
 
-def export(db, camp_id, base_cfg, out_path):
+def load_state(db, camp_id, base_cfg):
+    """The camp as stored now: (problem, merged config, assignment dict, rule problems)."""
     rows = fetch_camp_rows(db, camp_id)
     org_rules, camp_rules = fetch_rules(db, camp_id)
     cfg, rule_warnings = merge_rule_settings(base_cfg, org_rules, camp_rules)
@@ -40,11 +41,20 @@ def export(db, camp_id, base_cfg, out_path):
     P.warnings.extend("Rule check: " + p for p in problems)
     if ignored:
         P.warnings.append(f"{ignored} assignment(s) for people outside the teamer roster are not shown.")
+    return P, cfg, assign, problems
+
+
+def export(db, camp_id, base_cfg, out_path):
+    P, cfg, assign, problems = load_state(db, camp_id, base_cfg)
     team_rows, breakdown = summarise(P, cfg, assign)
-    note = (f"Exported from the database (camp status: {rows['camp']['status']}). "
+    note = (f"Exported from the database (camp status: {P_status(db, camp_id)}). "
             f"{len(problems)} rule warning(s) in the stored schedule.")
     write_workbook(P, cfg, assign, team_rows, breakdown, out_path, note)
     return problems
+
+
+def P_status(db, camp_id):
+    return db.fetch(SQL["camp"], (camp_id,))[0]["status"]
 
 
 def main(argv=None):

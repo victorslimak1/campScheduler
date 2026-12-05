@@ -12,6 +12,7 @@ import requests
 
 from db_loader import SQL
 from export_excel import export
+from permissions import require, require_manager
 from schedule_import import Catalogue, day_dates, insert_schedule, parse_schedule_bytes
 from teamer_scheduler import InputError
 import worker
@@ -72,14 +73,15 @@ def get_camp(db, camp_id):
     return rows[0]
 
 
-def create_camp(db, name, start, end, person_id):
+def create_camp(db, name, start, end, person):
+    require_manager(person, "create camps")
     name = (name or "").strip()
     if not name:
         raise InputError("Give the camp a name.")
     if end < start:
         raise InputError("The end date is before the start date.")
     return db.fetch("insert into public.camps (name, start_date, end_date, created_by) "
-                    "values (%s, %s, %s, %s) returning id", (name, start, end, person_id))[0]["id"]
+                    "values (%s, %s, %s, %s) returning id", (name, start, end, person["id"]))[0]["id"]
 
 
 def require_draft(camp):
@@ -102,8 +104,9 @@ def preview_schedule(data, cfg):
             "staffed_blocks": sum(1 for b in blocks if b.jobs), "warnings": warnings}
 
 
-def save_schedule(db, cfg, camp, data):
+def save_schedule(db, cfg, camp, data, person):
     """Replace the camp's schedule with the uploaded file. Existing assignments are removed with it."""
+    require(db, person, camp["id"], "upload_schedule")
     require_draft(camp)
     title, days, blocks, jobs, warnings = parse_schedule_bytes(data, cfg)
     dates = day_dates(days, camp["start_date"])
@@ -153,8 +156,9 @@ def get_roster(db, camp_id):
     return db.fetch("select person_id, camp_role from public.camp_members where camp_id = %s", (camp_id,))
 
 
-def set_roster(db, camp, teamer_ids, director_ids):
+def set_roster(db, camp, teamer_ids, director_ids, person):
     """Make the camp's roster exactly these people. Removed people lose their assignments."""
+    require(db, person, camp["id"], "edit_roster")
     require_draft(camp)
     both = set(teamer_ids) & set(director_ids)
     if both:
@@ -199,14 +203,15 @@ def latest_run(db, camp_id):
     return rows[0] if rows else None
 
 
-def generate(db, cfg, camp, person_id, log=lambda *a: None):
+def generate(db, cfg, camp, person, log=lambda *a: None):
     """Queue a run and solve it right here. Returns the finished run row."""
+    require(db, person, camp["id"], "generate")
     problems = can_generate(db, camp)
     if problems:
         raise InputError(" ".join(problems))
     try:
         db.execute("insert into public.schedule_runs (camp_id, requested_by) values (%s, %s)",
-                   (camp["id"], person_id))
+                   (camp["id"], person["id"]))
     except Exception as e:
         if "one_active_run_per_camp" in str(e):
             raise InputError("A run for this camp is already queued or running. Wait a minute and reload.")
@@ -215,8 +220,9 @@ def generate(db, cfg, camp, person_id, log=lambda *a: None):
     return latest_run(db, camp["id"])
 
 
-def publish_camp(db, camp):
+def publish_camp(db, camp, person):
     """Make the camp visible to the teamers on its roster."""
+    require(db, person, camp["id"], "publish")
     require_draft(camp)
     n = db.fetch("select count(*) as n from public.assignments where camp_id = %s", (camp["id"],))[0]["n"]
     if not n:
@@ -240,8 +246,9 @@ def schedule_table(db, camp_id):
            order by b.day, b.start_time, b.end_time, act.name""", (camp_id,))
 
 
-def excel_bytes(db, cfg, camp_id):
+def excel_bytes(db, cfg, camp_id, person):
     """The camp's current schedule as an Excel workbook. Returns (bytes, rule warnings)."""
+    require(db, person, camp_id, "export")
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "schedule.xlsx")
         problems = export(db, camp_id, cfg, path)

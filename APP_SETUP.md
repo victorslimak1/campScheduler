@@ -94,6 +94,36 @@ To try it with one of the test teamers:
 A teamer only receives their own survey answers and published camps they are on: the app reads this data with the teamer's own
 login, so the database's access rules (row-level security) decide, not the app code.
 
+## Director logins and permissions
+
+**One-time database update (existing project):** run `director_permissions.sql` in the Supabase SQL editor. It lets directors start
+the solver on their draft camp and publish it. (New installs get this from the schema file.)
+
+**What a director can do** (a director is someone the OM adds under *Directors* in the camp's roster):
+* sees the camp **as soon as the OM saves the roster**, draft or published: no publish needed;
+* sees the list of teamers with qualifications, hours assigned, and survey answers;
+* **Edit schedule**: moves people between activities, changes activities (name, number of teamers, required qualification,
+  delete or add) and time blocks (name, times, add, delete), before or after generating. Moves are never blocked; rule problems
+  (double-booking, missing qualification, too few/many teamers, work limits, night-offs) show as warnings;
+* **Generate** assignments and **publish** the camp (an OM can also do both);
+* **Export**: one Excel file with the global schedule, a grid per day and one sheet for every teamer.
+
+**What only OMs and admins can do:** create camps, upload (replace) the schedule file, change the roster, archive.
+All of this is one table in `permissions.py` (`ACTIONS`); the database rules for anything that uses a person's own login are in
+`director_permissions.sql` / the schema file.
+
+**Setting up a test director:**
+1. Create a login in Supabase Authentication -> Users and link it to a person, as for teamers:
+   ```sql
+   update public.people set auth_user_id = 'PASTE-THE-UID' where external_id = 'import:issac-jackson';
+   ```
+2. As OM: camp -> *Teamers* tab -> *Change the roster*: move that person from Teamers to Directors, **Save roster**.
+   (Someone cannot be both. The camp must still be a draft to change the roster.)
+3. Sign in as the director (private window). The camp is there immediately.
+
+A person who is a director on one camp and a teamer on another sees a **View** switch in the sidebar: *Director* or *My schedule & survey*.
+Edits are saved immediately and the last save wins, so two people editing the same block at once can overwrite each other.
+
 ## Troubleshooting
 
 * *"DATABASE_URL is missing"*: the secret is missing, misspelled, or not valid TOML (values need quotation marks).

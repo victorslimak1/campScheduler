@@ -1,6 +1,8 @@
 """Camp scheduler web app (Streamlit).
 
-OMs and admins: create a camp, upload a schedule, pick teamers, generate, publish.
+OMs and admins: create a camp, upload a schedule, pick teamers, edit, generate, publish.
+Directors: see their camp as soon as the OM adds them; see the teamers; edit the schedule (move people,
+change activities and blocks); generate; publish; export to Excel.
 Teamers: see their own and the whole-camp schedule, and fill in the survey.
 
 Secrets needed (environment variables, or Streamlit secrets):
@@ -16,6 +18,8 @@ import pandas as pd
 import streamlit as st
 
 import app_logic as L
+import director_logic as D
+import permissions as PM
 import teamer_logic as T
 from db import DB
 from supabase_client import AuthExpired, SupabaseClient
@@ -73,15 +77,16 @@ def show_login(url):
         st.error(str(e))
 
 
-# ---------------------------------------------------------------- tabs
-def tab_schedule(db, cfg, camp):
+# ---------------------------------------------------------------- staff screens (OMs, admins, directors)
+def tab_upload(db, cfg, camp, person):
     counts = L.schedule_counts(db, camp["id"])
     if counts["activities"]:
         st.success(f"Saved: {counts['blocks']} time blocks and {counts['activities']} activities.")
     else:
         st.info("This camp has no schedule yet.")
     if camp["status"] != "draft":
-        st.warning(f"This camp is '{camp['status']}', so its schedule can no longer be changed.")
+        st.warning(f"This camp is '{camp['status']}', so its schedule can no longer be replaced by an upload. "
+                   "Use the 'Edit schedule' tab to change it.")
         return
     up = st.file_uploader("Schedule file (.xlsx)", type=["xlsx"], key=f"sched_{camp['id']}")
     if not up:
@@ -97,17 +102,34 @@ def tab_schedule(db, cfg, camp):
     for w in prev["warnings"]:
         st.warning(w)
     if counts["activities"]:
-        st.warning("Saving replaces the current schedule and any assignments already generated.")
+        st.warning("Saving replaces the current schedule, including any edits and generated assignments.")
     if st.button("Save schedule to this camp", type="primary"):
         try:
-            res = L.save_schedule(db, cfg, camp, data)
+            res = L.save_schedule(db, cfg, camp, data, person)
             flash(f"Schedule saved: {res['blocks']} blocks, {res['activities']} activities.")
             st.rerun()
         except InputError as e:
             st.error(str(e))
 
 
-def tab_teamers(db, camp):
+def roster_overview_table(db, person, camp):
+    rows = D.roster_overview(db, person, camp["id"])
+    if not rows:
+        st.info("No one is on this camp yet.")
+        return
+    df = pd.DataFrame(rows)[["name", "role", "qualifications", "hours", "activities"]]
+    st.dataframe(df.rename(columns={"hours": "hours assigned", "activities": "# activities"}), hide_index=True)
+    with st.expander("Survey answers of the people on this camp (0 = can't or won't, 5 = most liked)"):
+        matrix = D.ratings_matrix(db, person, camp["id"])
+        items = sorted({i for r in matrix.values() for i in r})
+        if not items:
+            st.caption("Nobody has answered the survey yet.")
+        else:
+            st.dataframe(pd.DataFrame([{"name": n, **{i: r.get(i, "") for i in items}}
+                                       for n, r in sorted(matrix.items())]), hide_index=True)
+
+
+def roster_editor(db, person, camp):
     people = L.list_people(db)
     if not people:
         st.info("There are no people in the database yet.")
@@ -124,25 +146,188 @@ def tab_teamers(db, camp):
         st.caption(f"{hidden} people are not listed because they are in another camp on the same dates.")
     disabled = camp["status"] != "draft"
     teamers = st.multiselect(
-        "Teamers", available, default=[r["person_id"] for r in roster if r["camp_role"] == "teamer" and r["person_id"] in by_id],
+        "Teamers", available,
+        default=[r["person_id"] for r in roster if r["camp_role"] == "teamer" and r["person_id"] in by_id],
         format_func=label, key=f"teamers_{camp['id']}", disabled=disabled)
     director_options = [i for i in available if i not in teamers]
     directors = st.multiselect(
-        "Directors (not given activities)", director_options,
+        "Directors (not given activities; they get access to the camp as soon as you save)", director_options,
         default=[r["person_id"] for r in roster if r["camp_role"] == "director" and r["person_id"] in director_options],
         format_func=label, key=f"directors_{camp['id']}", disabled=disabled)
     quals = Counter(q.strip() for i in teamers for q in by_id[i]["quals"].split(",") if q.strip())
     st.caption(f"{len(teamers)} teamers selected. Qualifications among them: "
                + (", ".join(f"{q} × {n}" for q, n in sorted(quals.items())) or "none"))
-    if st.button("Save teamers", type="primary", disabled=disabled):
+    if st.button("Save roster", type="primary", disabled=disabled):
         try:
-            t, d = L.set_roster(db, camp, teamers, directors)
+            t, d = L.set_roster(db, camp, teamers, directors, person)
             flash(f"Saved: {t} teamers and {d} directors.")
             st.rerun()
         except InputError as e:
             st.error(str(e))
 
 
+def tab_teamers(db, person, camp, level):
+    roster_overview_table(db, person, camp)
+    if level == "manager":
+        with st.expander("Change the roster (teamers and directors)", expanded=not D.teamers(D.edit_state(db, camp["id"]))):
+            roster_editor(db, person, camp)
+    else:
+        st.caption("Only the OM can change who is on the camp.")
+
+
+# ---- edit schedule ----------------------------------------------------------------------------------
+def edit_people(db, person, camp, state, block, acts):
+    if not acts:
+        st.info("This block has no activities (for example a meal). Add one under 'Change activities'.")
+        return
+    members = D.teamers(state) + [m for m in state["members"] if m["camp_role"] != "teamer"]
+    if not members:
+        st.info("There is nobody on the roster yet.")
+        return
+    ids = [m["person_id"] for m in members]
+    hints = D.busy_hints(state, block["id"])
+    assigned = D.assigned_map(state)
+
+    def lab(pid):
+        return D.person_label(state, pid) + (f" — busy: {hints[pid]}" if pid in hints else "")
+
+    with st.form(f"people_{block['id']}"):
+        picks = {}
+        for a in acts:
+            req = D.requirement_text(state, a["id"])
+            st.markdown(f"**{a['name']}** · needs {a['teamers_needed']}" + (f" · requires {req}" if req else ""))
+            picks[a["id"]] = st.multiselect(a["name"], ids, default=[p for p in assigned.get(a["id"], []) if p in ids],
+                                            format_func=lab, key=f"pick_{a['id']}", label_visibility="collapsed")
+        go = st.form_submit_button("Save people for this block", type="primary")
+    st.caption("Moves are always allowed. Rule problems (double-bookings, missing qualifications, ...) "
+               "show as warnings at the top of this tab.")
+    if go:
+        try:
+            added, removed = D.set_block_assignments(db, person, camp["id"], picks)
+            flash(f"Saved: {added} added, {removed} removed.")
+            st.rerun()
+        except InputError as e:
+            st.error(str(e))
+
+
+def edit_activities(db, person, camp, block, acts, state):
+    for a in acts:
+        with st.expander(f"{a['name']} · needs {a['teamers_needed']}"):
+            with st.form(f"act_{a['id']}"):
+                name = st.text_input("Name", a["name"])
+                needed = st.number_input("Teamers needed", min_value=1, value=int(a["teamers_needed"]), step=1)
+                req = st.text_input("Required qualification(s)", D.requirement_text(state, a["id"]),
+                                    help="LG  |  LG, ELC (both needed)  |  ELC/GLC (either one). Leave empty for none.")
+                c1, c2 = st.columns(2)
+                save = c1.form_submit_button("Save changes", type="primary")
+                sure = c2.checkbox("Tick to confirm deleting")
+                delete = c2.form_submit_button("Delete activity")
+            try:
+                if save:
+                    D.update_activity(db, person, camp["id"], a["id"], name, needed, req)
+                    flash("Activity saved.")
+                    st.rerun()
+                if delete:
+                    if not sure:
+                        st.error("Tick the box first. Deleting also removes the people assigned to it.")
+                    else:
+                        D.delete_activity(db, person, camp["id"], a["id"])
+                        flash("Activity deleted.")
+                        st.rerun()
+            except InputError as e:
+                st.error(str(e))
+    with st.form(f"add_act_{block['id']}"):
+        st.markdown("**Add an activity to this block**")
+        name = st.text_input("Name")
+        needed = st.number_input("Teamers needed", min_value=1, value=1, step=1)
+        req = st.text_input("Required qualification(s)", help="LG  |  LG, ELC (both)  |  ELC/GLC (either)")
+        add = st.form_submit_button("Add activity")
+    if add:
+        try:
+            D.add_activity(db, person, camp["id"], block["id"], name, needed, req)
+            flash("Activity added. Use 'Who does what' to give it teamers.")
+            st.rerun()
+        except InputError as e:
+            st.error(str(e))
+
+
+def edit_block(db, person, camp, block):
+    with st.form(f"block_{block['id']}"):
+        name = st.text_input("Name", block["name"])
+        c1, c2 = st.columns(2)
+        start = c1.time_input("Start", value=block["start_time"], step=300)
+        end = c2.time_input("End", value=block["end_time"], step=300)
+        c3, c4 = st.columns(2)
+        save = c3.form_submit_button("Save block", type="primary")
+        sure = c4.checkbox("Tick to confirm deleting")
+        delete = c4.form_submit_button("Delete block")
+    try:
+        if save:
+            D.update_block(db, person, camp["id"], block["id"], name, start, end)
+            flash("Block saved.")
+            st.rerun()
+        if delete:
+            if not sure:
+                st.error("Tick the box first. Deleting a block also removes its activities and their assignments.")
+            else:
+                D.delete_block(db, person, camp["id"], block["id"])
+                st.session_state.pop(f"edit_block_{camp['id']}", None)
+                flash("Block deleted.")
+                st.rerun()
+    except InputError as e:
+        st.error(str(e))
+
+
+def add_block_form(db, person, camp):
+    with st.form(f"add_block_{camp['id']}"):
+        day = st.date_input("Day", value=camp["start_date"], min_value=camp["start_date"], max_value=camp["end_date"])
+        name = st.text_input("Name", placeholder="Evening walk")
+        c1, c2 = st.columns(2)
+        start = c1.time_input("Start", step=300, key=f"nb_start_{camp['id']}")
+        end = c2.time_input("End", step=300, key=f"nb_end_{camp['id']}")
+        add = st.form_submit_button("Add time block")
+    if add:
+        try:
+            D.add_block(db, person, camp["id"], day, name, start, end)
+            flash("Block added. Select it above to add activities.")
+            st.rerun()
+        except InputError as e:
+            st.error(str(e))
+
+
+def tab_edit(db, cfg, person, camp):
+    state = D.edit_state(db, camp["id"])
+    if not state["blocks"]:
+        st.info("This camp has no schedule yet. An OM needs to upload it first.")
+        return
+    warnings = D.check_schedule(db, cfg, camp["id"])
+    if warnings:
+        with st.expander(f"⚠ {len(warnings)} warning(s) about the current schedule", expanded=True):
+            for w in warnings:
+                st.write("• " + w)
+    else:
+        st.success("No rule problems in the current schedule.")
+    if camp["status"] == "archived":
+        st.info("This camp is archived, so it can no longer be changed.")
+        return
+    blocks = state["blocks"]
+    ids = [b["id"] for b in blocks]
+    labels = {b["id"]: D.block_label(b) for b in blocks}
+    bid = st.selectbox("Time block", ids, format_func=labels.get, key=f"edit_block_{camp['id']}")
+    block = next(b for b in blocks if b["id"] == bid)
+    acts = [a for a in state["activities"] if a["block_id"] == bid]
+    t_people, t_acts, t_block = st.tabs(["Who does what", "Change activities", "Change this block"])
+    with t_people:
+        edit_people(db, person, camp, state, block, acts)
+    with t_acts:
+        edit_activities(db, person, camp, block, acts, state)
+    with t_block:
+        edit_block(db, person, camp, block)
+    with st.expander("➕ Add a new time block"):
+        add_block_form(db, person, camp)
+
+
+# ---- generate, publish, export ------------------------------------------------------------------------
 def show_run(run):
     if not run:
         return
@@ -175,7 +360,8 @@ def tab_generate(db, cfg, camp, person):
     if st.button("Generate assignments", type="primary", disabled=bool(problems)):
         with st.spinner(f"Solving… this takes up to {limit} seconds."):
             try:
-                L.generate(db, cfg, camp, person["id"], log=print)
+                L.generate(db, cfg, camp, person, log=print)
+                st.info("Done. You can adjust the result in the 'Edit schedule' tab before publishing.")
             except InputError as e:
                 st.error(str(e))
     show_run(L.latest_run(db, camp["id"]))
@@ -188,7 +374,7 @@ def tab_generate(db, cfg, camp, person):
         key = f"xlsx_{camp['id']}"
         if st.button("Prepare Excel file (global schedule + one sheet per teamer)"):
             try:
-                data, warns = L.excel_bytes(db, cfg, camp["id"])
+                data, warns = L.excel_bytes(db, cfg, camp["id"], person)
                 st.session_state[key] = (data, warns)
             except InputError as e:
                 st.error(str(e))
@@ -201,19 +387,81 @@ def tab_generate(db, cfg, camp, person):
         st.subheader("Publish")
         if camp["status"] == "draft" and any(r["teamers"] for r in rows):
             st.write("Publishing makes the schedule visible to the teamers on the roster. "
-                     "After that it can no longer be regenerated or replaced here.")
+                     "You can still edit individual slots afterwards, but not regenerate or replace the schedule.")
             sure = st.checkbox("I'm sure I want to publish this schedule", key=f"sure_{camp['id']}")
             if st.button("Publish to teamers", disabled=not sure):
                 try:
-                    n = L.publish_camp(db, camp)
+                    n = L.publish_camp(db, camp, person)
                     flash(f"Published. The {n} assignments are now visible to the teamers.")
                     st.rerun()
                 except InputError as e:
                     st.error(str(e))
         elif camp["status"] == "published":
-            st.success("This camp is published. The teamers on the roster can see their schedule.")
+            st.success("This camp is published. The teamers on the roster can see their schedule. "
+                       "Changes you make in 'Edit schedule' show up for them straight away.")
         else:
             st.caption("Generate assignments first; then you can publish.")
+
+
+def camp_workspace(db, cfg, person, camp):
+    level = PM.camp_level(db, person, camp["id"])
+    st.title(camp["name"])
+    st.caption(f"{camp['start_date']:%d %b %Y} to {camp['end_date']:%d %b %Y} · status: {camp['status']}")
+    if "flash" in st.session_state:
+        st.success(st.session_state.pop("flash"))
+    if level == "manager":
+        names = ["1 · Upload schedule", "2 · Teamers", "3 · Edit schedule", "4 · Generate & publish"]
+    else:
+        names = ["Teamers", "Edit schedule", "Generate & publish"]
+    for name, tab in zip(names, st.tabs(names)):
+        with tab:
+            if name.endswith("Upload schedule"):
+                tab_upload(db, cfg, camp, person)
+            elif name.endswith("Teamers"):
+                tab_teamers(db, person, camp, level)
+            elif name.endswith("Edit schedule"):
+                tab_edit(db, cfg, person, camp)
+            else:
+                tab_generate(db, cfg, camp, person)
+
+
+def run_staff_app(db, cfg, person):
+    manager = PM.is_manager(person)
+    camps = PM.visible_camps(db, person)
+    with st.sidebar:
+        role = "OM / admin" if manager else "Director"
+        st.markdown(f"Signed in as **{person['first_name']} {person['surname']}** ({role})")
+        if st.button("Sign out"):
+            st.session_state.clear()
+            st.rerun()
+        st.divider()
+        st.header("Camps")
+        ids = [c["id"] for c in camps]
+        names = {c["id"]: f"{c['name']} · {c['start_date']:%d %b %Y} · {c['status']}" for c in camps}
+        if ids:
+            current = st.session_state.get("camp_id")
+            st.session_state["camp_id"] = st.selectbox(
+                "Open a camp", ids, index=ids.index(current) if current in ids else 0, format_func=names.get)
+        if manager:
+            with st.expander("➕ New camp", expanded=not ids):
+                with st.form("new_camp"):
+                    name = st.text_input("Name", placeholder="WAL 3 Juniors")
+                    start = st.date_input("First day")
+                    end = st.date_input("Last day")
+                    if st.form_submit_button("Create camp"):
+                        try:
+                            st.session_state["camp_id"] = L.create_camp(db, name, start, end, person)
+                            flash("Camp created. Upload its schedule in step 1.")
+                            st.rerun()
+                        except InputError as e:
+                            st.error(str(e))
+    if not ids:
+        st.title("🏕️ Camp scheduler")
+        st.info("Create your first camp in the sidebar." if manager else
+                "You are not a director of any camp yet. An OM adds you to a camp's roster; it then appears here.")
+        return
+    camp = L.get_camp(db, st.session_state["camp_id"])
+    camp_workspace(db, cfg, person, camp)
 
 
 # ---------------------------------------------------------------- teamer screens
@@ -308,52 +556,6 @@ def run_teamer_app(client, person):
 
 
 # ---------------------------------------------------------------- main
-def run_app(db, cfg, person):
-    camps = L.list_camps(db)
-    with st.sidebar:
-        st.markdown(f"Signed in as **{person['first_name']} {person['surname']}** ({person['org_role']})")
-        if st.button("Sign out"):
-            st.session_state.clear()
-            st.rerun()
-        st.divider()
-        st.header("Camps")
-        ids = [c["id"] for c in camps]
-        names = {c["id"]: f"{c['name']} · {c['start_date']:%d %b %Y} · {c['status']}" for c in camps}
-        if ids:
-            current = st.session_state.get("camp_id")
-            chosen = st.selectbox("Open a camp", ids, index=ids.index(current) if current in ids else 0,
-                                  format_func=names.get)
-            st.session_state["camp_id"] = chosen
-        with st.expander("➕ New camp", expanded=not ids):
-            with st.form("new_camp"):
-                name = st.text_input("Name", placeholder="WAL 3 Juniors")
-                start = st.date_input("First day")
-                end = st.date_input("Last day")
-                if st.form_submit_button("Create camp"):
-                    try:
-                        st.session_state["camp_id"] = L.create_camp(db, name, start, end, person["id"])
-                        flash("Camp created. Upload its schedule in step 1.")
-                        st.rerun()
-                    except InputError as e:
-                        st.error(str(e))
-    if not ids:
-        st.title("🏕️ Camp scheduler")
-        st.info("Create your first camp in the sidebar.")
-        return
-    camp = L.get_camp(db, st.session_state["camp_id"])
-    st.title(camp["name"])
-    st.caption(f"{camp['start_date']:%d %b %Y} to {camp['end_date']:%d %b %Y} · status: {camp['status']}")
-    if "flash" in st.session_state:
-        st.success(st.session_state.pop("flash"))
-    t1, t2, t3 = st.tabs(["1 · Schedule", "2 · Teamers", "3 · Generate"])
-    with t1:
-        tab_schedule(db, cfg, camp)
-    with t2:
-        tab_teamers(db, camp)
-    with t3:
-        tab_generate(db, cfg, camp, person)
-
-
 def main():
     url = secret("DATABASE_URL")
     if not url:
@@ -363,12 +565,19 @@ def main():
         show_login(url)
         return
     person = st.session_state["person"]
-    if person["org_role"] not in ("om", "admin"):
-        run_teamer_app(st.session_state["client"], person)
-        return
     db = DB(url)
     try:
-        run_app(db, load_cfg(), person)
+        manager = PM.is_manager(person)
+        directs = manager or bool(PM.visible_camps(db, person))
+        view = "staff" if directs else "teamer"
+        if directs and not manager:  # a director can also be a teamer on other camps
+            with st.sidebar:
+                choice = st.radio("View", ["Director", "My schedule & survey"], key="view_choice")
+            view = "staff" if choice == "Director" else "teamer"
+        if view == "staff":
+            run_staff_app(db, load_cfg(), person)
+        else:
+            run_teamer_app(st.session_state["client"], person)
     finally:
         db.close()
 

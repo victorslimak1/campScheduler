@@ -877,7 +877,7 @@ def verify(P, cfg, assign):
     per = assigned_by_teamer(P, assign)
     for j in P.jobs:
         if len(assign[j.id]) != j.n:
-            bad.append(f"{j.activity}: {len(assign[j.id])} assigned, {j.n} needed")
+            bad.append(f"{P.block_of(j.id).name} / {j.activity}: {len(assign[j.id])} assigned, {j.n} needed")
     for t, js in per.items():
         for a in js:
             for b in js:
